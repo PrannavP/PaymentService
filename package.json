@@ -8,7 +8,9 @@
   "type": "module",
   "scripts": {
     "build": "nest build",
-    "db:init": "npm run build && node dist/db_init.js",
+    "db:migrate": "npm run build && node dist/database/migrate.js",
+    "db:status": "npm run build && node dist/database/migrate.js status",
+    "db:create": "npm run build && node dist/database/create-migration.js",
     "deploy": "nest deploy",
     "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
     "start": "nest start",

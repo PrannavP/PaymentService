@@ -5,14 +5,16 @@ import { PaymentModule } from './modules/payment/payment.module';
 import { ProducerModule } from './modules/producer/producer.module';
 import { ConsumerModule } from './modules/consumer/consumer.module';
 import { MailerModule } from './modules/mailer/mailer.module';
+import { DatabaseModule } from './database/database.module';
 
 @Module({
     imports: [
         ConfigModule.forRoot({ isGlobal: true }),
+        DatabaseModule,
         PaymentModule,
         ProducerModule,
         ConsumerModule,
-        MailerModule
+        MailerModule,
     ],
     controllers: [AppController],
     providers: [],
