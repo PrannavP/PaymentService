@@ -16,19 +16,56 @@ export enum PaymentStatus {
     REFUNDED = 'REFUNDED',
 };
 
-// input data needed to initiate a payment
-export interface InitiatePaymentPayload {
+// breakdown line item (amounts in major currency units, e.g., NPR)
+export interface AmountBreakdownItem {
+    label: string;
     amount: number;
-    success_url?: string;
-    failure_url?: string;
-    return_url?: string;
-    website_url?: string;
+}
+
+// product line item (prices in major currency units, e.g., NPR)
+export interface ProductDetailItem {
+    identity: string;
+    name: string;
+    total_price: number;
+    quantity: number;
+    unit_price: number;
+}
+
+// section 1: payment-related data
+export interface PaymentDetails {
+    amount: number;
+    currency?: string;
     purchase_order_id?: string;
     purchase_order_name?: string;
-    customer_name?: string;
-    customer_email?: string;
-    customer_phone?: string;
-};
+    return_url?: string;
+    website_url?: string;
+    success_url?: string;
+    failure_url?: string;
+    amount_breakdown?: AmountBreakdownItem[];
+    product_details?: ProductDetailItem[];
+}
+
+// section 2: customer details
+export interface CustomerDetails {
+    name?: string;
+    email?: string;
+    phone?: string;
+}
+
+// section 3: calling application details and email template config
+export interface AppDetails {
+    app_name: string;
+    email_subject?: string;
+    email_template_html_string?: string;
+    metadata?: Record<string, unknown>;
+}
+
+// structured input payload needed to initiate a payment
+export interface InitiatePaymentPayload {
+    payment: PaymentDetails;
+    customer?: CustomerDetails;
+    app?: AppDetails;
+}
 
 // standard response returned by any payment provider after initiating payment
 export interface InitiatePaymentResult {

@@ -53,14 +53,35 @@ describe('KhaltiProvider', () => {
 
             const result = await provider.initiatePayment(
                 {
-                    amount: 13.5,
-                    return_url: 'https://example.com/payment/',
-                    website_url: 'https://example.com/',
-                    purchase_order_id: 'ORDER-12',
-                    purchase_order_name: 'Pro Plan',
-                    customer_name: 'Khalti Bahadur',
-                    customer_email: 'example@gmail.com',
-                    customer_phone: '9800000123',
+                    payment: {
+                        amount: 13.5,
+                        return_url: 'https://example.com/payment/',
+                        website_url: 'https://example.com/',
+                        purchase_order_id: 'ORDER-12',
+                        purchase_order_name: 'Pro Plan',
+                        amount_breakdown: [
+                            { label: 'Plan Fee', amount: 11.5 },
+                            { label: 'VAT', amount: 2 },
+                        ],
+                        product_details: [
+                            {
+                                identity: 'PLAN-PRO',
+                                name: 'Pro Plan',
+                                total_price: 13.5,
+                                quantity: 1,
+                                unit_price: 13.5,
+                            },
+                        ],
+                    },
+                    customer: {
+                        name: 'Khalti Bahadur',
+                        email: 'example@gmail.com',
+                        phone: '9800000123',
+                    },
+                    app: {
+                        app_name: 'AcmeStore',
+                        email_template_html_string: '<p>Hello {{customer_name}}</p>',
+                    },
                 },
                 'tx-uuid-1',
             );
@@ -91,7 +112,23 @@ describe('KhaltiProvider', () => {
                     email: 'example@gmail.com',
                     phone: '9800000123',
                 },
+                amount_breakdown: [
+                    { label: 'Plan Fee', amount: 1150 },
+                    { label: 'VAT', amount: 200 },
+                ],
+                product_details: [
+                    {
+                        identity: 'PLAN-PRO',
+                        name: 'Pro Plan',
+                        total_price: 1350,
+                        quantity: 1,
+                        unit_price: 1350,
+                    },
+                ],
             });
+            // ensure app-specific fields are never leaked to Khalti
+            expect(sentBody.app).toBeUndefined();
+            expect(sentBody.email_template_html_string).toBeUndefined();
 
             expect(result).toEqual({
                 transactionId: 'tx-uuid-1',
@@ -106,7 +143,39 @@ describe('KhaltiProvider', () => {
 
         it('should reject amounts below Rs. 10 (1000 paisa)', async () => {
             await expect(
-                provider.initiatePayment({ amount: 9.99 }, 'tx-uuid-2'),
+                provider.initiatePayment(
+                    {
+                        payment: {
+                            amount: 9.99,
+                            return_url: 'https://example.com/payment/',
+                            website_url: 'https://example.com/',
+                            purchase_order_id: 'ORDER-2',
+                            purchase_order_name: 'Test Plan',
+                        },
+                    },
+                    'tx-uuid-2',
+                ),
+            ).rejects.toThrow(BadRequestException);
+        });
+
+        it('should reject when amount_breakdown sum does not equal payment.amount', async () => {
+            await expect(
+                provider.initiatePayment(
+                    {
+                        payment: {
+                            amount: 1000,
+                            return_url: 'https://example.com/payment/',
+                            website_url: 'https://example.com/',
+                            purchase_order_id: 'ORDER-3',
+                            purchase_order_name: 'Test Plan',
+                            amount_breakdown: [
+                                { label: 'Subtotal', amount: 800 },
+                                { label: 'VAT', amount: 100 },
+                            ],
+                        },
+                    },
+                    'tx-uuid-breakdown',
+                ),
             ).rejects.toThrow(BadRequestException);
         });
 
@@ -125,7 +194,15 @@ describe('KhaltiProvider', () => {
 
             await expect(
                 provider.initiatePayment(
-                    { amount: 100, return_url: 'not-a-url' },
+                    {
+                        payment: {
+                            amount: 100,
+                            return_url: 'not-a-url',
+                            website_url: 'https://example.com/',
+                            purchase_order_id: 'ORDER-4',
+                            purchase_order_name: 'Test Plan',
+                        },
+                    },
                     'tx-uuid-3',
                 ),
             ).rejects.toThrow(BadRequestException);

@@ -137,10 +137,10 @@ async function getAppliedMigrations(
 
 // apply all pending SQL migrations safely inside transactions
 async function runMigrations(databaseUrl: string): Promise<void> {
-    // step 1: make sure the target database exists before connecting to it
+    // make sure the target database exists before connecting to it
     await ensureDatabaseExists(databaseUrl);
 
-    // step 2: connect to the target PaymentService database
+    // connect to the target PaymentService database
     const client = new Client({ connectionString: databaseUrl });
     await client.connect();
 
@@ -254,9 +254,10 @@ async function printStatus(databaseUrl: string): Promise<void> {
     }
 }
 
-// entry point: supports "migrate" (default) and "status"
+// entry point: supports "migrate" (default when no arg) and "status"
 async function main(): Promise<void> {
-    const command = process.argv[2] || 'migrate';
+    // Read CLI subcommand and database connection URL
+    const command = process.argv[2];
     const databaseUrl = getDatabaseUrl();
 
     if (command === 'status') {
@@ -264,14 +265,12 @@ async function main(): Promise<void> {
         return;
     }
 
-    if (command === 'migrate') {
+    if (!command || command === 'migrate') {
         await runMigrations(databaseUrl);
         return;
     }
 
-    throw new Error(
-        `Unknown migration command "${command}". Use "migrate" or "status".`,
-    );
+    throw new Error(`Unknown migration command "${command}". Use "migrate" or "status".`);
 }
 
 main().catch((error: unknown) => {

@@ -1,10 +1,4 @@
-import {
-    BadGatewayException,
-    BadRequestException,
-    Injectable,
-    Logger,
-    NotFoundException,
-} from '@nestjs/common';
+import { BadGatewayException, BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
     InitiatePaymentPayload,
@@ -23,119 +17,103 @@ import {
 
 @Injectable()
 export class KhaltiProvider implements PaymentProviderInterface {
-    // mark this provider as Khalti
+    // Identify this provider as Khalti
     readonly method = PaymentProvider.KHALTI;
 
-    // logger for Khalti API calls and errors
+    // Logger for Khalti API calls and error diagnostics
     private readonly logger = new Logger(KhaltiProvider.name);
 
-    // shared Khalti API configuration loaded once at startup
+    // Khalti API base URL and secret key loaded from .env
     private readonly baseUrl: string;
     private readonly secretKey: string;
 
-    // inject ConfigService so we can safely read env variables
     constructor(private readonly configService: ConfigService) {
-        // check if the app is running in production mode
-        const isProduction =
-            this.configService.get<string>('IS_PRODUCTION') === 'true';
-
-        // pick the right Khalti base URL based on environment and trim any trailing slash
-        const configuredUrl = this.configService.getOrThrow<string>(
-            isProduction ? 'KHALTI_PAYMENT_PROD_URL' : 'KHALTI_PAYMENT_DEV_URL',
-        );
-        this.baseUrl = configuredUrl.replace(/\/$/, '');
-
-        // read the Khalti secret key from env
-        this.secretKey = this.configService.getOrThrow<string>(
-            'KHALTI_LIVE_SECRET_KEY',
-        );
+        // Check if the service is running in production mode
+        const isProduction = this.configService.get<string>('IS_PRODUCTION') === 'true';
+        // Pick prod or dev Khalti base URL from environment
+        const envKey = isProduction ? 'KHALTI_PAYMENT_PROD_URL' : 'KHALTI_PAYMENT_DEV_URL';
+        // Trim any trailing slash from the configured base URL
+        this.baseUrl = this.configService.getOrThrow<string>(envKey).replace(/\/$/, '');
+        // Load the Khalti secret key used in Authorization header
+        this.secretKey = this.configService.getOrThrow<string>('KHALTI_LIVE_SECRET_KEY');
     }
 
-    async initiatePayment(
-        payload: InitiatePaymentPayload,
-        transactionId: string,
-    ): Promise<InitiatePaymentResult> {
-        // convert amount to paisa (integer) because Khalti requires paisa
-        const amountInPaisa = Math.round(payload.amount * 100);
+    async initiatePayment(payload: InitiatePaymentPayload, transactionId: string): Promise<InitiatePaymentResult> {
+        // Ensure the payment section is present
+        if (!payload?.payment) throw new BadRequestException('payment section is required');
 
-        // per Khalti docs, minimum payable amount is Rs. 10 (1000 paisa)
+        const { payment, customer } = payload;
+
+        // Validate required Khalti fields explicitly instead of using fallback defaults
+        if (!payment.return_url) throw new BadRequestException('payment.return_url is required for Khalti');
+        if (!payment.website_url) throw new BadRequestException('payment.website_url is required for Khalti');
+        if (!payment.purchase_order_id) throw new BadRequestException('payment.purchase_order_id is required');
+        if (!payment.purchase_order_name) throw new BadRequestException('payment.purchase_order_name is required');
+
+        // Convert NPR amount to integer paisa required by Khalti
+        const amountInPaisa = Math.round(payment.amount * 100);
+        // Enforce Khalti's Rs. 10 (1000 paisa) minimum payable amount
         if (!Number.isFinite(amountInPaisa) || amountInPaisa < 1000) {
-            throw new BadRequestException(
-                'Khalti amount must be at least Rs. 10 (1000 paisa)',
-            );
+            throw new BadRequestException('Khalti amount must be at least Rs. 10 (1000 paisa)');
         }
 
-        // build the full Khalti initiate endpoint
-        const khaltiUrl = `${this.baseUrl}/epayment/initiate/`;
-
-        // include customer_info only when at least one customer field is provided
-        const hasCustomerInfo = Boolean(
-            payload.customer_name ||
-                payload.customer_email ||
-                payload.customer_phone,
-        );
-
-        // prepare request body according to Khalti
-        const khaltiPayload = {
+        // Build base Khalti ePayment v2 request body
+        const khaltiPayload: Record<string, unknown> = {
             amount: amountInPaisa,
-            return_url:
-                payload.return_url || 'http://localhost:5173/payment/verify',
-            website_url: payload.website_url || 'http://localhost:5173/',
-            purchase_order_id: payload.purchase_order_id || transactionId,
-            purchase_order_name: payload.purchase_order_name || 'Payment',
-            ...(hasCustomerInfo
-                ? {
-                      customer_info: {
-                          ...(payload.customer_name
-                              ? { name: payload.customer_name }
-                              : {}),
-                          ...(payload.customer_email
-                              ? { email: payload.customer_email }
-                              : {}),
-                          ...(payload.customer_phone
-                              ? { phone: payload.customer_phone }
-                              : {}),
-                      },
-                  }
-                : {}),
+            return_url: payment.return_url,
+            website_url: payment.website_url,
+            purchase_order_id: payment.purchase_order_id,
+            purchase_order_name: payment.purchase_order_name,
         };
 
-        // send POST request to Khalti initiate endpoint
-        const response = await fetch(khaltiUrl, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Key ${this.secretKey}`,
-            },
-            body: JSON.stringify(khaltiPayload),
-        });
+        // Attach customer_info only when at least one customer field is supplied
+        const customerInfo = this.buildCustomerInfo(customer);
+        if (customerInfo) khaltiPayload.customer_info = customerInfo;
 
-        // safely parse the response body
-        const responseData = await this.parseJson<
-            KhaltiInitiateResponseDto | KhaltiErrorResponseDto
-        >(response);
-
-        // handle non-2xx responses from Khalti
-        if (!response.ok || !responseData || !('pidx' in responseData)) {
-            this.logger.error(
-                `Khalti initiate failed (${response.status}): ${JSON.stringify(responseData)}`,
-            );
-
-            // 400 from Khalti means invalid request payload (validation_error)
-            if (response.status === 400) {
-                throw new BadRequestException(
-                    responseData || 'Invalid Khalti payment request',
-                );
+        // Convert and validate optional amount_breakdown items in paisa
+        if (payment.amount_breakdown && payment.amount_breakdown.length > 0) {
+            const breakdown = payment.amount_breakdown.map((item) => ({
+                label: item.label,
+                amount: Math.round(item.amount * 100),
+            }));
+            // Ensure sum of breakdown items matches the total payable amount
+            const total = breakdown.reduce((sum, item) => sum + item.amount, 0);
+            if (total !== amountInPaisa) {
+                throw new BadRequestException(`Sum of amount_breakdown (${total / 100}) must equal payment.amount (${amountInPaisa / 100})`);
             }
+            khaltiPayload.amount_breakdown = breakdown;
+        }
 
+        // Convert optional product_details prices from NPR to paisa
+        if (payment.product_details && payment.product_details.length > 0) {
+            khaltiPayload.product_details = payment.product_details.map((item) => ({
+                identity: item.identity,
+                name: item.name,
+                total_price: Math.round(item.total_price * 100),
+                quantity: item.quantity,
+                unit_price: Math.round(item.unit_price * 100),
+            }));
+        }
+
+        // Send initiate POST request to Khalti
+        const response = await this.postToKhalti('/epayment/initiate/', khaltiPayload);
+        // Safely parse the JSON response body
+        const responseData = await this.parseJson<KhaltiInitiateResponseDto | KhaltiErrorResponseDto>(response);
+
+        // Handle non-2xx or malformed responses from Khalti
+        if (!response.ok || !responseData || !('pidx' in responseData)) {
+            this.logger.error(`Khalti initiate failed (${response.status}): ${JSON.stringify(responseData)}`);
+            if (response.status === 400) {
+                if (responseData) throw new BadRequestException(responseData);
+                throw new BadRequestException('Invalid Khalti payment request');
+            }
             throw new BadGatewayException('Failed to initiate Khalti payment');
         }
 
-        this.logger.log(
-            `Khalti payment initiated for transaction ${transactionId} (pidx: ${responseData.pidx})`,
-        );
+        // Log successful initiation
+        this.logger.log(`Khalti payment initiated for transaction ${transactionId} (pidx: ${responseData.pidx})`);
 
-        // return a standard result so callers do not depend on Khalti-specific keys
+        // Return normalized InitiatePaymentResult
         return {
             transactionId,
             provider: this.method,
@@ -147,64 +125,30 @@ export class KhaltiProvider implements PaymentProviderInterface {
     }
 
     async verifyPayment(paymentId: string): Promise<VerifyPaymentResult> {
-        // reject blank pidx before calling Khalti
-        if (!paymentId || !paymentId.trim()) {
-            throw new BadRequestException('paymentId (pidx) is required');
-        }
+        // Reject blank pidx before calling Khalti
+        if (!paymentId || !paymentId.trim()) throw new BadRequestException('paymentId (pidx) is required');
 
-        // build the full Khalti lookup endpoint
-        const khaltiUrl = `${this.baseUrl}/epayment/lookup/`;
+        // Call Khalti lookup endpoint with the pidx
+        const response = await this.postToKhalti('/epayment/lookup/', { pidx: paymentId });
+        // Safely parse the JSON response body
+        const responseData = await this.parseJson<KhaltiResponseDto | KhaltiErrorResponseDto>(response);
 
-        // call Khalti lookup API with the pidx to verify payment status
-        const response = await fetch(khaltiUrl, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Key ${this.secretKey}`,
-            },
-            body: JSON.stringify({ pidx: paymentId }),
-        });
+        // Khalti returns HTTP 400 with a valid lookup body for Expired / User canceled
+        const isLookupPayload = responseData !== null && 'pidx' in responseData && 'status' in responseData;
 
-        // safely parse the response body
-        const responseData = await this.parseJson<
-            KhaltiResponseDto | KhaltiErrorResponseDto
-        >(response);
-
-        // per Khalti docs, "Expired" and "User canceled" return HTTP 400 with a valid lookup body
-        const isLookupPayload =
-            responseData !== null &&
-            'pidx' in responseData &&
-            'status' in responseData;
-
-        // treat as error only when response is not 2xx AND does not contain a lookup payload
+        // Treat as an error when neither 2xx nor a valid 400 lookup payload
         if ((!response.ok && response.status !== 400) || !isLookupPayload) {
-            this.logger.error(
-                `Khalti verify failed (${response.status}): ${JSON.stringify(responseData)}`,
-            );
-
-            // Khalti returns "Not found." when the pidx does not exist
-            if (
-                response.status === 404 ||
-                (responseData &&
-                    'detail' in responseData &&
-                    responseData.detail === 'Not found.')
-            ) {
-                throw new NotFoundException(
-                    `Khalti payment not found for pidx: ${paymentId}`,
-                );
-            }
-
+            this.logger.error(`Khalti verify failed (${response.status}): ${JSON.stringify(responseData)}`);
+            const isNotFound = response.status === 404 || (responseData !== null && 'detail' in responseData && responseData.detail === 'Not found.');
+            if (isNotFound) throw new NotFoundException(`Khalti payment not found for pidx: ${paymentId}`);
             throw new BadGatewayException('Failed to verify Khalti payment');
         }
 
-        // responseData is now verified to be a KhaltiResponseDto
+        // Cast verified response to KhaltiResponseDto
         const lookupData = responseData as KhaltiResponseDto;
+        this.logger.log(`Khalti payment verified for pidx ${paymentId} (status: ${lookupData.status})`);
 
-        this.logger.log(
-            `Khalti payment verified for pidx ${paymentId} (status: ${lookupData.status})`,
-        );
-
-        // return a standard VerifyPaymentResult (amounts converted from paisa to NPR)
+        // Return normalized VerifyPaymentResult with amounts converted from paisa to NPR
         return {
             provider: this.method,
             providerRef: lookupData.pidx,
@@ -218,11 +162,27 @@ export class KhaltiProvider implements PaymentProviderInterface {
     }
 
     async refundPayment(_paymentId: string, _amount: number): Promise<unknown> {
-        // TODO: implement Khalti refund API call if needed
+        // Refund API is not implemented yet
         throw new Error('Khalti refundPayment is not implemented yet');
     }
 
-    // safely parse JSON so non-JSON error responses (like HTML 502 pages) do not crash
+    // Build customer_info object containing only the provided customer fields
+    private buildCustomerInfo(customer: InitiatePaymentPayload['customer']): Record<string, string> | null {
+        if (!customer) return null;
+        const info: Record<string, string> = {};
+        if (customer.name) info.name = customer.name;
+        if (customer.email) info.email = customer.email;
+        if (customer.phone) info.phone = customer.phone;
+        return Object.keys(info).length > 0 ? info : null;
+    }
+
+    // Send an authenticated JSON POST request to a Khalti API endpoint
+    private async postToKhalti(endpoint: string, body: Record<string, unknown>): Promise<Response> {
+        const headers = { 'Content-Type': 'application/json', Authorization: `Key ${this.secretKey}` };
+        return await fetch(`${this.baseUrl}${endpoint}`, { method: 'POST', headers, body: JSON.stringify(body) });
+    }
+
+    // Safely parse JSON so non-JSON error responses (like HTML 502 pages) do not crash
     private async parseJson<T>(response: Response): Promise<T | null> {
         try {
             return (await response.json()) as T;
@@ -231,9 +191,9 @@ export class KhaltiProvider implements PaymentProviderInterface {
         }
     }
 
-    // convert Khalti-specific status strings into our standard PaymentStatus enum
+    // Convert Khalti-specific status strings into our standard PaymentStatus enum
     private mapStatus(status: KhaltiPaymentStatus | string): PaymentStatus {
-        // normalize casing because Khalti docs vary (e.g. "Partially Refunded" vs "Partially refunded")
+        // Normalize casing because Khalti docs vary (e.g. "Partially Refunded" vs "Partially refunded")
         switch (status.toLowerCase()) {
             case KhaltiPaymentStatus.COMPLETED.toLowerCase():
                 return PaymentStatus.COMPLETED;

@@ -1,22 +1,21 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { AppController } from './app.controller';
-import { AppService } from './app.service';
 
 describe('AppController', () => {
     let appController: AppController;
 
     beforeEach(async () => {
-        const app: TestingModule = await Test.createTestingModule({
-            controllers: [AppController],
-            providers: [AppService],
-        }).compile();
-
+        // Create testing module with AppController
+        const app: TestingModule = await Test.createTestingModule({ controllers: [AppController] }).compile();
         appController = app.get<AppController>(AppController);
     });
 
-    describe('root', () => {
-        it('should return "Hello World!"', () => {
-            expect(appController.getHello()).toBe('Hello World!');
+    describe('health', () => {
+        it('should return status OK and an ISO timestamp', () => {
+            // Call the health check handler directly
+            const result = appController.healthCheck();
+            expect(result.status).toBe('OK');
+            expect(typeof result.timestamp).toBe('string');
         });
     });
 });

@@ -14,6 +14,7 @@ describe('PaymentController', () => {
     const mockPaymentService = {
         initiatePayment: vi.fn(),
         verifyPayment: vi.fn(),
+        getEmailTemplateKeywords: vi.fn(),
     };
 
     beforeEach(async () => {
@@ -46,15 +47,38 @@ describe('PaymentController', () => {
         };
         mockPaymentService.initiatePayment.mockResolvedValue(expected);
 
+        const payload = {
+            payment: { amount: 500 },
+            customer: { name: 'John Doe', email: 'john@example.com' },
+            app: { app_name: 'AcmeStore' },
+        };
+
         const result = await controller.initiatePayment({
-            payload: { amount: 500 },
+            payload,
             paymentMethod: PaymentProvider.KHALTI,
         });
 
         expect(mockPaymentService.initiatePayment).toHaveBeenCalledWith(
-            { amount: 500 },
+            payload,
             PaymentProvider.KHALTI,
         );
+        expect(result).toEqual(expected);
+    });
+
+    it('should return email template keywords from PaymentService', () => {
+        const expected = [
+            {
+                keyword: 'customer_name',
+                placeholder: '{{customer_name}}',
+                description: 'Full name of the customer',
+                example: 'John Doe',
+            },
+        ];
+        mockPaymentService.getEmailTemplateKeywords.mockReturnValue(expected);
+
+        const result = controller.getEmailTemplateKeywords();
+
+        expect(mockPaymentService.getEmailTemplateKeywords).toHaveBeenCalled();
         expect(result).toEqual(expected);
     });
 
