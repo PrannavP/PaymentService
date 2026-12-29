@@ -1,6 +1,7 @@
 // supported payment providers in this service
 export enum PaymentProvider {
     KHALTI = 'khalti',
+    DODO = 'dodo',
     ESEWA = 'esewa',
     PAYPAL = 'paypal',
     STRIPE = 'stripe',

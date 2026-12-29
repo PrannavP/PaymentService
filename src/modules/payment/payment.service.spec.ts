@@ -3,6 +3,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { vi } from 'vitest';
 import { PaymentService } from './payment.service';
 import { KhaltiProvider } from './providers/khalti.provider';
+import { DodoProvider } from './providers/dodo.provider';
 import { PaymentRepository } from './payment.repository';
 import { EmailService } from '../mailer/mailer.service';
 import {
@@ -16,6 +17,13 @@ describe('PaymentService', () => {
     // mock KhaltiProvider so unit tests do not make real HTTP calls
     const mockKhaltiProvider = {
         method: PaymentProvider.KHALTI,
+        initiatePayment: vi.fn(),
+        verifyPayment: vi.fn(),
+    };
+
+    // mock DodoProvider so unit tests do not make real HTTP calls
+    const mockDodoProvider = {
+        method: PaymentProvider.DODO,
         initiatePayment: vi.fn(),
         verifyPayment: vi.fn(),
     };
@@ -46,6 +54,10 @@ describe('PaymentService', () => {
                 {
                     provide: KhaltiProvider,
                     useValue: mockKhaltiProvider,
+                },
+                {
+                    provide: DodoProvider,
+                    useValue: mockDodoProvider,
                 },
                 {
                     provide: PaymentRepository,
@@ -273,6 +285,65 @@ describe('PaymentService', () => {
         await expect(
             service.verifyPayment('pidx-123', PaymentProvider.ESEWA),
         ).rejects.toThrow(BadRequestException);
+    });
+
+    it('should route initiate and verify requests to DodoProvider when paymentMethod is dodo', async () => {
+        const expectedInit = {
+            transactionId: 'tx-dodo-1',
+            provider: PaymentProvider.DODO,
+            providerRef: 'cks_123',
+            paymentUrl: 'https://test.checkout.dodopayments.com/session/cks_123',
+        };
+        mockDodoProvider.initiatePayment.mockResolvedValue(expectedInit);
+
+        const payload = {
+            payment: {
+                amount: 19.99,
+                currency: 'USD',
+                purchase_order_id: 'ORDER-DODO-1',
+                purchase_order_name: 'Pro Plan',
+                product_details: [
+                    {
+                        identity: 'pdt_123',
+                        name: 'Pro Plan',
+                        quantity: 1,
+                        unit_price: 19.99,
+                        total_price: 19.99,
+                    },
+                ],
+            },
+            app: { app_name: 'AcmeStore' },
+        };
+
+        const initResult = await service.initiatePayment(
+            payload,
+            PaymentProvider.DODO,
+        );
+        expect(mockDodoProvider.initiatePayment).toHaveBeenCalledWith(
+            payload,
+            expect.any(String),
+        );
+        expect(mockKhaltiProvider.initiatePayment).not.toHaveBeenCalled();
+        expect(initResult).toEqual(expectedInit);
+
+        const expectedVerify = {
+            provider: PaymentProvider.DODO,
+            providerRef: 'cks_123',
+            transactionId: 'pay_123',
+            status: PaymentStatus.COMPLETED,
+            amount: 19.99,
+            fee: 0,
+            refunded: false,
+        };
+        mockDodoProvider.verifyPayment.mockResolvedValue(expectedVerify);
+
+        const verifyResult = await service.verifyPayment(
+            'cks_123',
+            PaymentProvider.DODO,
+        );
+        expect(mockDodoProvider.verifyPayment).toHaveBeenCalledWith('cks_123');
+        expect(mockKhaltiProvider.verifyPayment).not.toHaveBeenCalled();
+        expect(verifyResult).toEqual(expectedVerify);
     });
 
     it('should return available email template keyword definitions', () => {

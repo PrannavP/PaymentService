@@ -4,10 +4,12 @@ import {
     InitiatePaymentPayload,
     InitiatePaymentResult,
     PaymentProvider,
+    PaymentProviderInterface,
     PaymentStatus,
     VerifyPaymentResult,
 } from './interface/payment-provider.interface';
 import { KhaltiProvider } from './providers/khalti.provider';
+import { DodoProvider } from './providers/dodo.provider';
 import { PaymentRepository } from './payment.repository';
 import { EmailService } from '../mailer/mailer.service';
 import { EMAIL_TEMPLATE_KEYWORD_DEFINITIONS, EmailTemplateKeywordDefinition } from '../mailer/email-template.constants';
@@ -16,12 +18,19 @@ import { EMAIL_TEMPLATE_KEYWORD_DEFINITIONS, EmailTemplateKeywordDefinition } fr
 export class PaymentService {
     // Logger for payment flow and non-fatal email/DB logging errors
     private readonly logger = new Logger(PaymentService.name);
+    private readonly providers: Map<PaymentProvider, PaymentProviderInterface>;
 
     constructor(
         private readonly khaltiProvider: KhaltiProvider,
+        private readonly dodoProvider: DodoProvider,
         @Optional() private readonly paymentRepository?: PaymentRepository,
         @Optional() private readonly emailService?: EmailService,
-    ) {}
+    ) {
+        this.providers = new Map<PaymentProvider, PaymentProviderInterface>([
+            [PaymentProvider.KHALTI, this.khaltiProvider],
+            [PaymentProvider.DODO, this.dodoProvider],
+        ]);
+    }
 
     // Return all supported {{keyword}} placeholders for email templates
     getEmailTemplateKeywords(): EmailTemplateKeywordDefinition[] {
@@ -43,9 +52,10 @@ export class PaymentService {
         }
 
         // Call the payment gateway and record failure in DB if it throws
+        const gateway = this.getProvider(provider);
         let result: InitiatePaymentResult;
         try {
-            result = await this.khaltiProvider.initiatePayment(payload, transactionId);
+            result = await gateway.initiatePayment(payload, transactionId);
         } catch (error) {
             await this.logInitiateFailure(transactionId, error);
             throw error;
@@ -78,9 +88,10 @@ export class PaymentService {
             : null;
 
         // Call the gateway lookup endpoint and log VERIFY_FAILED if it throws
+        const gateway = this.getProvider(provider);
         let result: VerifyPaymentResult;
         try {
-            result = await this.khaltiProvider.verifyPayment(paymentId);
+            result = await gateway.verifyPayment(paymentId);
         } catch (error) {
             if (existingTx) await this.logVerifyFailure(existingTx.id, existingTx.status, error);
             throw error;
@@ -170,8 +181,17 @@ export class PaymentService {
     private validateSupportedProvider(paymentMethod: string): PaymentProvider {
         const isValidMethod = Object.values(PaymentProvider).includes(paymentMethod as PaymentProvider);
         if (!isValidMethod) throw new BadRequestException(`Invalid payment method: ${paymentMethod}`);
-        if (paymentMethod !== PaymentProvider.KHALTI) throw new BadRequestException(`Unsupported payment method: ${paymentMethod}`);
+        if (!this.providers.has(paymentMethod as PaymentProvider)) {
+            throw new BadRequestException(`Unsupported payment method: ${paymentMethod}`);
+        }
         return paymentMethod as PaymentProvider;
+    }
+
+    // Resolve the registered provider implementation for a validated PaymentProvider
+    private getProvider(provider: PaymentProvider): PaymentProviderInterface {
+        const gateway = this.providers.get(provider);
+        if (!gateway) throw new BadRequestException(`Unsupported payment method: ${provider}`);
+        return gateway;
     }
 
     // Record INITIATE_FAILED in DB without masking the original gateway error
